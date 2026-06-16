@@ -55,7 +55,7 @@ def test_languages():
 
 
 def test_tts_empty_args():
-    r = client.get("/api/tts", params={"text": ""})
+    r = client.post("/api/tts", params={"text": ""})
     assert r.status_code == 500
 
 

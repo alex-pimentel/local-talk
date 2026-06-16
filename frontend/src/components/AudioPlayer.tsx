@@ -1,8 +1,17 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 
-export function AudioPlayer({ src }: { src: string }) {
+export function AudioPlayer({ src, autoPlay }: { src: string; autoPlay?: boolean }) {
   const [playing, setPlaying] = useState(false);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const autoPlayedRef = useRef(false);
+
+  useEffect(() => {
+    if (autoPlay && !autoPlayedRef.current && audioRef.current) {
+      autoPlayedRef.current = true;
+      audioRef.current.play().catch(() => {});
+      setPlaying(true);
+    }
+  }, [autoPlay, src]);
 
   const togglePlay = () => {
     if (audioRef.current) {

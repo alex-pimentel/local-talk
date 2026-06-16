@@ -4,6 +4,7 @@ import time
 import ollama
 
 from .config import settings
+from .db import update_message_content
 from .langfuse_client import trace_chat
 from .tts import generate_audio
 from .utils import flatten_content, format_content
@@ -19,6 +20,9 @@ SUPPORTED_LANGUAGES = {
     "french": "Always respond in French.",
     "german": "Always respond in German.",
 }
+
+# In-memory store for async TTS results: token -> audio_id or None
+_pending_audio: dict[str, str | None] = {}
 
 
 def list_models() -> list[str]:
@@ -36,7 +40,11 @@ def chat_stream(
     model: str = "",
     voice: str = "",
     language: str = "english",
+    audio_token: str = "",
+    conversation_id: str = "",
+    assistant_msg_id: int = 0,
 ):
+    """Stream LLM response via SSE. Yields (msg, history, audio_dict)."""
     model = model or settings.lang_chat_model
 
     messages = []
@@ -56,16 +64,23 @@ def chat_stream(
     history.append({"role": "assistant", "content": format_content("")})
 
     try:
-        stream = _client.chat(model=model, messages=messages, stream=True)
+        stream = _client.chat(
+            model=model,
+            messages=messages,
+            stream=True,
+            options={"num_predict": 512, "stop": ["<|im_end|>", "<|end|>"]},
+        )
     except Exception as e:
         history[-1]["content"] = format_content(f"**Error:** {e}")
-        yield ("", history, None)
+        yield ("", history, {"error": str(e)})
         return
 
     full = ""
     t0 = time.perf_counter()
     try:
         for chunk in stream:
+            if chunk.message.thinking:
+                log.debug("thinking: %s", chunk.message.thinking[-80:])
             content = chunk.message.content or ""
             if content:
                 full += content
@@ -77,12 +92,54 @@ def chat_stream(
     dt = int((time.perf_counter() - t0) * 1000)
     tokens = len(full.split())
 
-    tts_dt = None
-    audio_path = None
-    if full.strip():
-        t1 = time.perf_counter()
-        audio_path = generate_audio(full, voice)
-        tts_dt = int((time.perf_counter() - t1) * 1000)
+    # Persist assistant message content to DB
+    if conversation_id and assistant_msg_id:
+        try:
+            update_message_content(assistant_msg_id, full)
+        except Exception:
+            log.warning("failed to persist assistant message", exc_info=True)
 
-    trace_chat(message, full, model, dt, tokens, tts_dt)
-    yield ("", history, {"path": audio_path} if audio_path else None)
+    # Store text for background TTS (only when voice is set)
+    if full.strip() and audio_token and voice:
+        _pending_audio[audio_token] = None
+        _pending_audio[audio_token + "_text"] = full
+        _pending_audio[audio_token + "_voice"] = voice
+        yield ("", history, {"token": audio_token, "pending": True, "assistant_msg_id": assistant_msg_id})
+    else:
+        yield ("", history, None)
+
+    trace_chat(message, full, model, dt, tokens, None)
+
+
+def generate_audio_background(audio_token: str):
+    """Background task: generate TTS and store result."""
+    text = _pending_audio.pop(audio_token + "_text", None)
+    voice = _pending_audio.pop(audio_token + "_voice", "alba")
+    if not text or not text.strip() or not voice:
+        _pending_audio[audio_token] = None
+        return
+
+    t1 = time.perf_counter()
+    audio_id = generate_audio(text, voice)
+    tts_dt = int((time.perf_counter() - t1) * 1000)
+    log.info("background TTS done in %dms for token=%s", tts_dt, audio_token)
+
+    _pending_audio[audio_token] = audio_id
+
+
+def queue_tts(audio_token: str, text: str, voice: str = "alba"):
+    """Register text for async TTS generation. Called before background task."""
+    _pending_audio[audio_token] = None
+    _pending_audio[audio_token + "_text"] = text
+    _pending_audio[audio_token + "_voice"] = voice
+
+
+def get_pending_audio(audio_token: str) -> dict:
+    """Check async TTS status. Returns {ready: bool, audio_id: str | None}."""
+    audio_id = _pending_audio.get(audio_token)
+    if audio_id is None and audio_token in _pending_audio:
+        return {"ready": False, "audio_id": None}
+    if audio_id:
+        _pending_audio.pop(audio_token, None)
+        return {"ready": True, "audio_id": audio_id}
+    return {"ready": False, "audio_id": None}

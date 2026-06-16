@@ -1,21 +1,43 @@
+import asyncio
 import json
 import logging
 import os
 import time
+import uuid
 
-from fastapi import FastAPI, Request
+from fastapi import BackgroundTasks, FastAPI, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-from .chat import SUPPORTED_LANGUAGES, chat_stream, list_models
+from .chat import (
+    SUPPORTED_LANGUAGES,
+    chat_stream,
+    generate_audio_background,
+    get_pending_audio,
+    list_models,
+    queue_tts,
+)
 from .config import settings
+from .db import (
+    create_conversation,
+    delete_conversation,
+    ensure_conversation,
+    get_conversation,
+    init_db,
+    list_conversations,
+    save_message,
+    update_message_audio,
+    update_file_audio,
+    update_conversation_title,
+)
 from .minio_client import get_audio
-from .models import BenchmarkRequest, BenchmarkResult, ChatRequest
+from .minio_client import upload_file as upload_to_minio
+from .models import BenchmarkRequest, BenchmarkResult, ChatRequest, SaveMessageRequest, UpdateAudioRequest, UpdateConversationRequest
 from .tts import generate_audio, list_voices
-from .utils import flatten_content
+from .utils import extract_file_text, flatten_content
 
 logging.basicConfig(
     level=logging.INFO,
@@ -36,6 +58,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.on_event("startup")
+def startup():
+    init_db()
 
 
 @app.get("/health")
@@ -67,59 +94,252 @@ def api_languages(request: Request):  # noqa: ARG001
     return {"languages": list(SUPPORTED_LANGUAGES.keys())}
 
 
+@app.get("/api/conversations")
+@limiter.limit("30/minute")
+def api_list_conversations(request: Request):  # noqa: ARG001
+    return {"conversations": list_conversations()}
+
+
+@app.post("/api/conversations")
+@limiter.limit("30/minute")
+def api_create_conversation(request: Request):  # noqa: ARG001
+    return create_conversation()
+
+
+@app.get("/api/conversations/{cid}")
+@limiter.limit("30/minute")
+def api_get_conversation(cid: str, request: Request):  # noqa: ARG001
+    conv = get_conversation(cid)
+    if not conv:
+        return JSONResponse(status_code=404, content={"error": "conversation not found"})
+    return conv
+
+
+@app.delete("/api/conversations/{cid}")
+@limiter.limit("30/minute")
+def api_delete_conversation(cid: str, request: Request):  # noqa: ARG001
+    delete_conversation(cid)
+    return {"ok": True}
+
+
+@app.put("/api/conversations/{cid}")
+@limiter.limit("30/minute")
+def api_update_conversation(cid: str, body: UpdateConversationRequest, request: Request):  # noqa: ARG001
+    update_conversation_title(cid, body.title)
+    return {"ok": True}
+
+
+@app.post("/api/conversations/{cid}/messages")
+@limiter.limit("30/minute")
+def api_save_message(cid: str, body: SaveMessageRequest, request: Request):  # noqa: ARG001
+    mid = save_message(
+        conversation_id=cid,
+        role=body.role,
+        content=body.content,
+        audio_url=body.audio_url,
+        audio_token=body.audio_token,
+        audio_pending=body.audio_pending,
+        files=[f.model_dump() for f in body.files] if body.files else None,
+    )
+    return {"message_id": mid}
+
+
+@app.put("/api/conversations/{cid}/messages/{mid}/audio")
+@limiter.limit("30/minute")
+def api_update_message_audio(cid: str, mid: int, body: UpdateAudioRequest, request: Request):  # noqa: ARG001
+    update_message_audio(mid, body.audio_url)
+    return {"ok": True}
+
+
+@app.put("/api/conversations/{cid}/messages/{mid}/files/{filename}/audio")
+@limiter.limit("30/minute")
+def api_update_file_audio(cid: str, mid: int, filename: str, body: UpdateAudioRequest, request: Request):  # noqa: ARG001
+    update_file_audio(mid, filename, body.audio_url)
+    return {"ok": True}
+
+
 @app.post("/api/chat")
 @limiter.limit("10/minute")
-async def api_chat(body: ChatRequest, request: Request):  # noqa: ARG001
-    gen = chat_stream(
-        message=body.message,
-        history=body.history,
-        model=body.model or settings.lang_chat_model,
-        voice=body.voice,
-        language=body.language or "english",
-    )
+async def api_chat(body: ChatRequest, background_tasks: BackgroundTasks, request: Request):  # noqa: ARG001
+    # Separate files by mode
+    context_files = [f for f in (body.files or []) if f.mode == "context"]
+    read_aloud_files = [f for f in (body.files or []) if f.mode == "read_aloud"]
+
+    user_message = body.message
+
+    # Context files: append to user message for LLM context
+    if context_files:
+        file_context = "\n\n---\n".join(f"[File: {f.filename}]\n{f.content}" for f in context_files)
+        if user_message.strip():
+            user_message = f"{user_message}\n\nContext from uploaded files:\n{file_context}"
+        else:
+            user_message = f"Analyze these files:\n\n{file_context}"
+
+    # Read-aloud files: queue TTS immediately, return tokens in SSE
+    read_aloud_tokens = []
+    for f in read_aloud_files:
+        ra_token = str(uuid.uuid4())
+        read_aloud_tokens.append({"filename": f.filename, "token": ra_token})
+        queue_tts(ra_token, f.content, body.voice or "alba")
+        background_tasks.add_task(generate_audio_background, ra_token)
+
+    # Only create audio_token for LLM response TTS when voice is set
+    audio_token = str(uuid.uuid4()) if body.voice else ""
+
+    # Ensure we have a conversation
+    conversation_id: str = body.conversation_id or str(uuid.uuid4())
+    try:
+        ensure_conversation(conversation_id)
+    except Exception:
+        log.warning("failed to create conversation", exc_info=True)
+
+    # Save user message to DB
+    assistant_msg_id: int = 0
+    has_llm_input = bool(user_message.strip()) or bool(context_files)
+    if has_llm_input and conversation_id:
+        try:
+            save_message(
+                conversation_id=conversation_id,
+                role="user",
+                content=user_message,
+                files=[f.model_dump() for f in context_files] if context_files else None,
+            )
+            amsg = save_message(
+                conversation_id=conversation_id,
+                role="assistant",
+                content="",
+                audio_token=audio_token or None,
+                audio_pending=bool(audio_token),
+            )
+            assistant_msg_id = amsg
+        except Exception:
+            log.warning("failed to save messages to db", exc_info=True)
+
+    loop = asyncio.get_event_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+
+    if has_llm_input:
+        def run_chat_gen():
+            gen = chat_stream(
+                message=user_message,
+                history=body.history,
+                model=body.model or settings.lang_chat_model,
+                voice=body.voice,
+                language=body.language or "english",
+                audio_token=audio_token,
+                conversation_id=conversation_id,
+                assistant_msg_id=assistant_msg_id,
+            )
+            for item in gen:
+                loop.call_soon_threadsafe(queue.put_nowait, item)
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+
+        loop.run_in_executor(None, run_chat_gen)
+        if body.voice:
+            background_tasks.add_task(generate_audio_background, audio_token)
+    elif read_aloud_files:
+        loop.call_soon_threadsafe(
+            queue.put_nowait,
+            ("", [], {"read_aloud_only": True}),
+        )
+        loop.call_soon_threadsafe(queue.put_nowait, None)
+    else:
+        loop.call_soon_threadsafe(queue.put_nowait, None)
 
     async def sse():
-        first = True
-        for _msg, history, audio in gen:
-            if first:
-                first = False
-                yield "event: start\ndata: null\n\n"
-            payload = {
-                "history": history,
-                "audio": audio,
-            }
-            yield f"event: chunk\ndata: {json.dumps(payload)}\n\n"
+        while True:
+            item = await queue.get()
+            if item is None:
+                break
+            _msg, history, audio = item
+            if isinstance(audio, dict) and audio.get("read_aloud_only"):
+                payload: dict = {"history": []}
+                if read_aloud_tokens:
+                    payload["read_aloud"] = read_aloud_tokens
+                yield f"event: chunk\ndata: {json.dumps(payload)}\n\n"
+            else:
+                payload = {"history": history, "audio": audio}
+                payload["conversation_id"] = conversation_id
+                if read_aloud_tokens and not payload.get("read_aloud"):
+                    payload["read_aloud"] = read_aloud_tokens
+                yield f"event: chunk\ndata: {json.dumps(payload)}\n\n"
         yield "event: done\ndata: null\n\n"
 
     return StreamingResponse(sse(), media_type="text/event-stream")
+
+
+@app.get("/api/audio/pending/{audio_token}")
+def api_audio_pending(audio_token: str):
+    """Poll endpoint for async TTS completion."""
+    status = get_pending_audio(audio_token)
+    return status
 
 
 @app.get("/api/audio/{audio_id}")
 def api_audio(audio_id: str):
     path = get_audio(audio_id)
     if not path or not os.path.exists(path):
-        return {"error": "audio not found"}, 404
+        return JSONResponse(status_code=404, content={"error": "audio not found"})
     return FileResponse(path, media_type="audio/wav", filename=f"{audio_id}.wav")
 
 
-@app.get("/api/tts")
+@app.post("/api/tts")
 @limiter.limit("10/minute")
 def api_tts(request: Request, text: str = "", voice: str = ""):  # noqa: ARG001
-    path = generate_audio(text, voice)
-    if not path or not os.path.exists(path):
-        from fastapi.responses import JSONResponse
-
+    audio_id = generate_audio(text, voice)
+    if not audio_id:
         return JSONResponse(status_code=500, content={"error": "tts failed"})
+    path = get_audio(audio_id)
+    if not path:
+        return JSONResponse(status_code=500, content={"error": "audio not found"})
     return FileResponse(path, media_type="audio/wav")
+
+
+@app.post("/api/upload")
+@limiter.limit("10/minute")
+async def api_upload(request: Request, file: UploadFile | None = None):  # noqa: ARG001
+    """Upload a file (txt, pdf, md) for the LLM to read."""
+    if not file:
+        return JSONResponse(status_code=400, content={"error": "no file provided"})
+    if not file.filename:
+        return JSONResponse(status_code=400, content={"error": "no filename"})
+
+    ext = os.path.splitext(file.filename)[1].lower()
+    supported = {".txt", ".pdf", ".md", ".csv", ".json", ".yaml", ".yml", ".xml"}
+    if ext not in supported:
+        return JSONResponse(
+            status_code=400,
+            content={"error": f"unsupported file type '{ext}'. Supported: {supported}"},
+        )
+
+    content_bytes = await file.read()
+    if not content_bytes:
+        return JSONResponse(status_code=400, content={"error": "empty file"})
+
+    # Extract text content
+    extracted_text = extract_file_text(content_bytes, ext)
+    if not extracted_text:
+        return JSONResponse(status_code=400, content={"error": "could not extract text from file"})
+
+    # Store in MinIO
+    file_id = upload_to_minio(content_bytes, f"files/{uuid.uuid4().hex}_{file.filename}")
+
+    return {
+        "file_id": file_id,
+        "filename": file.filename,
+        "content_type": ext,
+        "size": len(content_bytes),
+        "content": extracted_text[:10000],  # limit context sent to LLM
+    }
 
 
 @app.post("/api/benchmark")
 @limiter.limit("5/minute")
-async def api_benchmark(body: BenchmarkRequest, request: Request):  # noqa: ARG001
+def api_benchmark(body: BenchmarkRequest, request: Request):  # noqa: ARG001
     results = []
     for q in body.questions:
         t0 = time.perf_counter()
-        gen = chat_stream(q, [], body.model or settings.lang_chat_model, body.voice, "english")
+        gen = chat_stream(q, [], body.model or settings.lang_chat_model, body.voice, "english", "")
         resp = ""
         for _msg, _hist, _audio in gen:
             if _hist:

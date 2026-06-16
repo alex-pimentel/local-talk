@@ -2,7 +2,7 @@
 set -e
 
 OLLAMA_HOST="${OLLAMA_HOST:-http://ollama:11434}"
-OLLAMA_MODEL="${OLLAMA_MODEL:-qwen3.5:0.8b}"
+OLLAMA_MODEL="${OLLAMA_MODEL:-qwen2.5:0.5b}"
 
 echo "→ waiting for Ollama at $OLLAMA_HOST …"
 until curl -s "$OLLAMA_HOST/api/tags" > /dev/null 2>&1; do

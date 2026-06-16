@@ -9,7 +9,7 @@ from pydantic_settings import BaseSettings
 class Settings(BaseSettings):
     # Ollama
     ollama_host: str = "http://ollama:11434"
-    lang_chat_model: str = "qwen3.5:0.8b"
+    lang_chat_model: str = "qwen2.5:0.5b"
     ollama_timeout: int = 120
 
     # TTS

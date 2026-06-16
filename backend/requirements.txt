@@ -11,6 +11,8 @@ httpx>=0.28
 python-multipart>=0.0.18
 slowapi>=0.1.9
 minio>=7.2
+PyMuPDF>=1.25
+pypdf>=5.0
 
 # dev
 pytest>=8

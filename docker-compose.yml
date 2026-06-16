@@ -84,6 +84,7 @@ services:
       MINIO_BUCKET: ${MINIO_BUCKET:-localtalk-audio}
     volumes:
       - tts_cache:/root/.cache/huggingface
+      - lt_data:/data
     depends_on:
       ollama:
         condition: service_started
@@ -100,7 +101,7 @@ services:
   frontend:
     build: ./frontend
     ports:
-      - "5173:5173"
+      - "5173:80"
     depends_on:
       - backend
     networks: [localtalk]
@@ -131,6 +132,7 @@ volumes:
   ollama_models:
   minio_data:
   restic_repo:
+  lt_data:
 
 networks:
   localtalk:
