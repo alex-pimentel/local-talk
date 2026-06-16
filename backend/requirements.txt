@@ -1,0 +1,16 @@
+fastapi>=0.115
+uvicorn[standard]>=0.32
+ollama>=0.6
+pocket-tts>=0.6
+torch>=2.5
+scipy>=1.14
+langfuse>=2.58
+pydantic>=2.10
+httpx>=0.28
+python-multipart>=0.0.18
+
+# dev
+pytest>=8
+pytest-asyncio>=0.24
+httpx>=0.28
+ruff>=0.9

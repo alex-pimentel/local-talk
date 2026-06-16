@@ -1,0 +1,50 @@
+# ── Python ──────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyc
+*.pyo
+*.pyd
+.ruff_cache/
+.pytest_cache/
+.python-version
+*.egg-info/
+dist/
+*.whl
+*.egg
+
+# ── Virtualenv ─────────────────────────────────────
+venv/
+.venv/
+env/
+
+# ── Node / Frontend ────────────────────────────────
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+
+# ── IDE / Editor ───────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ── Docker ─────────────────────────────────────────
+.docker/
+.env
+!.env.example
+
+# ── Benchmark ─────────────────────────────────────
+benchmarks/results/
+
+# ── Logs ──────────────────────────────────────────
+*.log
+logs/
+
+# ── OS ────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+*.swp
