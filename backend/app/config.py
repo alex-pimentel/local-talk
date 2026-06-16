@@ -1,18 +1,36 @@
-import logging
-import os
+"""
+Application configuration using Pydantic Settings.
+All values can be overridden via environment variables.
+"""
 
-log = logging.getLogger("localtalk")
+from pydantic_settings import BaseSettings
 
-# Ollama — default aponta para o container, mas pode ser sobrescrito via env
-OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://ollama:11434")
-LANG_CHAT_MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:0.8b")
-OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "120"))
 
-# TTS
-LANG_TTS_VOICE = os.getenv("TTS_VOICE", "")
+class Settings(BaseSettings):
+    # Ollama
+    ollama_host: str = "http://ollama:11434"
+    lang_chat_model: str = "qwen3.5:0.8b"
+    ollama_timeout: int = 120
 
-# Langfuse (opcional)
-LANGFUSE_PK = os.getenv("LANGFUSE_PUBLIC_KEY", "")
-LANGFUSE_SK = os.getenv("LANGFUSE_SECRET_KEY", "")
-LANGFUSE_HOST = os.getenv("LANGFUSE_HOST", "http://langfuse:3000")
-USE_LANGFUSE = bool(LANGFUSE_PK and LANGFUSE_SK)
+    # TTS
+    tts_voice: str = ""
+
+    # Langfuse (optional)
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_host: str = "http://langfuse:3000"
+
+    @property
+    def use_langfuse(self) -> bool:
+        return bool(self.langfuse_public_key and self.langfuse_secret_key)
+
+    # MinIO (S3-compatible storage)
+    minio_endpoint: str = "http://minio:9000"
+    minio_access_key: str = "admin"
+    minio_secret_key: str = "password123"
+    minio_bucket: str = "localtalk-audio"
+
+    model_config = {"env_prefix": "", "case_sensitive": False}
+
+
+settings = Settings()

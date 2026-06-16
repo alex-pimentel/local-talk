@@ -6,6 +6,7 @@ class ChatRequest(BaseModel):
     history: list = []
     model: str = ""
     voice: str = ""
+    language: str = "english"
 
 
 class TTSRequest(BaseModel):

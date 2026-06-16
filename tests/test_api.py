@@ -1,9 +1,9 @@
 """
-Testes da API Local Talk.
+Local Talk API tests.
 
-Uso:
-    pytest tests/ -v                          # testes rápidos (sem Ollama)
-    pytest tests/ -v -m integration           # testes com Ollama
+Usage:
+    pytest tests/ -v                          # fast tests (no Ollama)
+    pytest tests/ -v -m integration           # tests with Ollama
     docker compose exec backend python -m pytest tests/ -v
 """
 
@@ -23,7 +23,7 @@ def ollama_ready() -> bool:
         return False
 
 
-# ── testes rápidos (sempre rodam) ──────────────────────────────
+# ── fast tests (always run) ──────────────────────────────
 
 
 def test_health():
@@ -46,16 +46,24 @@ def test_voices():
     assert len(data["voices"]) > 0
 
 
+def test_languages():
+    r = client.get("/api/languages")
+    assert r.status_code == 200
+    data = r.json()
+    assert "languages" in data
+    assert len(data["languages"]) > 0
+
+
 def test_tts_empty_args():
     r = client.get("/api/tts", params={"text": ""})
     assert r.status_code == 500
 
 
-# ── testes de integração (precisam de Ollama) ──────────────────
+# ── integration tests (need Ollama) ──────────────────
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(not ollama_ready(), reason="Ollama sem modelos")
+@pytest.mark.skipif(not ollama_ready(), reason="Ollama with no models")
 def test_chat_empty_message():
     r = client.post("/api/chat", json={"message": "", "history": [], "model": ""})
     assert r.status_code == 200
@@ -63,15 +71,30 @@ def test_chat_empty_message():
         if "event: done" in line:
             break
     else:
-        pytest.fail("stream terminou sem event: done")
+        pytest.fail("stream ended without event: done")
 
 
 @pytest.mark.integration
-@pytest.mark.skipif(not ollama_ready(), reason="Ollama sem modelos")
+@pytest.mark.skipif(not ollama_ready(), reason="Ollama with no models")
 def test_benchmark():
-    r = client.post("/api/benchmark", json={"questions": ["diga oi"], "model": "", "voice": ""})
+    r = client.post("/api/benchmark", json={"questions": ["say hi"], "model": "", "voice": ""})
     assert r.status_code == 200
     data = r.json()
     assert "results" in data
     assert len(data["results"]) == 1
     assert "tokens_per_second" in data["results"][0]
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not ollama_ready(), reason="Ollama with no models")
+def test_chat_with_language():
+    r = client.post(
+        "/api/chat",
+        json={"message": "Hello", "history": [], "model": "", "voice": "", "language": "portuguese"},
+    )
+    assert r.status_code == 200
+    for line in r.iter_lines():
+        if "event: done" in line:
+            break
+    else:
+        pytest.fail("stream ended without event: done")

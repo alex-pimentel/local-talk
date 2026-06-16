@@ -1,6 +1,6 @@
 [project]
 name = "localtalk"
-version = "1.0.0"
+version = "2.0.0"
 requires-python = ">=3.11"
 
 [tool.ruff]
@@ -16,5 +16,5 @@ quote-style = "double"
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 markers = [
-    "integration: testes que dependem de Ollama",
+    "integration: tests that depend on Ollama",
 ]

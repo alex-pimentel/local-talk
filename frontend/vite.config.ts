@@ -8,4 +8,8 @@ export default defineConfig({
       "/api": "http://backend:8000",
     },
   },
+  build: {
+    outDir: "dist",
+    sourcemap: false,
+  },
 });

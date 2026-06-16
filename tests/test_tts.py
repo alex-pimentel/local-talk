@@ -1,8 +1,8 @@
 """
-Testes do módulo TTS offline (Pocket TTS).
+Tests for the offline TTS module (Pocket TTS).
 
-Requer: torch + pocket-tts instalados.
-Caso contrário generate_audio retorna None (testes adaptam-se).
+Requires: torch + pocket-tts installed.
+If not available, generate_audio returns None (tests adapt).
 """
 
 import os

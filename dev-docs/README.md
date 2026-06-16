@@ -1,5 +1,5 @@
 # Local Talk
 
-O README principal do projeto foi movido para a raiz: [`/README.md`](../README.md)
+The main README has moved to the project root: [`/README.md`](../README.md)
 
-Para revisão técnica e sugestões de melhoria, consulte [`dev-docs/REVIEW.md`](./REVIEW.md).
+For technical review and improvement plan, see [`dev-docs/REVIEW.md`](./REVIEW.md).

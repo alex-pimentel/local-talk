@@ -3,13 +3,22 @@ import time
 
 import ollama
 
-from .config import LANG_CHAT_MODEL, OLLAMA_HOST, OLLAMA_TIMEOUT
+from .config import settings
 from .langfuse_client import trace_chat
 from .tts import generate_audio
+from .utils import flatten_content, format_content
 
 log = logging.getLogger("localtalk")
 
-_client = ollama.Client(host=OLLAMA_HOST, timeout=OLLAMA_TIMEOUT)
+_client = ollama.Client(host=settings.ollama_host, timeout=settings.ollama_timeout)
+
+SUPPORTED_LANGUAGES = {
+    "english": "Always respond in English.",
+    "portuguese": "Always respond in Portuguese.",
+    "spanish": "Always respond in Spanish.",
+    "french": "Always respond in French.",
+    "german": "Always respond in German.",
+}
 
 
 def list_models() -> list[str]:
@@ -17,30 +26,39 @@ def list_models() -> list[str]:
         resp = _client.list()
         return [m.model for m in resp["models"]]
     except Exception as e:
-        log.warning("erro listando modelos: %s", e)
-        return [LANG_CHAT_MODEL]
+        log.warning("error listing models: %s", e)
+        return [settings.lang_chat_model]
 
 
-def chat_stream(message: str, history: list, model: str = "", voice: str = ""):
-    model = model or LANG_CHAT_MODEL
+def chat_stream(
+    message: str,
+    history: list,
+    model: str = "",
+    voice: str = "",
+    language: str = "english",
+):
+    model = model or settings.lang_chat_model
 
     messages = []
+    lang_instruction = SUPPORTED_LANGUAGES.get(language, SUPPORTED_LANGUAGES["english"])
+    messages.append({"role": "system", "content": lang_instruction})
+
     for msg in history:
         messages.append(
             {
                 "role": msg.get("role", "user"),
-                "content": _flatten(msg.get("content", "")),
+                "content": flatten_content(msg.get("content", "")),
             }
         )
     messages.append({"role": "user", "content": message})
 
-    history.append({"role": "user", "content": _fmt(message)})
-    history.append({"role": "assistant", "content": _fmt("")})
+    history.append({"role": "user", "content": format_content(message)})
+    history.append({"role": "assistant", "content": format_content("")})
 
     try:
         stream = _client.chat(model=model, messages=messages, stream=True)
     except Exception as e:
-        history[-1]["content"] = _fmt(f"\u26a0\ufe0f **Erro:** {e}")
+        history[-1]["content"] = format_content(f"**Error:** {e}")
         yield ("", history, None)
         return
 
@@ -51,15 +69,14 @@ def chat_stream(message: str, history: list, model: str = "", voice: str = ""):
             content = chunk.message.content or ""
             if content:
                 full += content
-                history[-1]["content"] = _fmt(full)
+                history[-1]["content"] = format_content(full)
                 yield ("", history, None)
     except Exception as e:
-        log.warning("stream interrompido: %s", e)
+        log.warning("stream interrupted: %s", e)
 
     dt = int((time.perf_counter() - t0) * 1000)
     tokens = len(full.split())
 
-    # tts
     tts_dt = None
     audio_path = None
     if full.strip():
@@ -69,15 +86,3 @@ def chat_stream(message: str, history: list, model: str = "", voice: str = ""):
 
     trace_chat(message, full, model, dt, tokens, tts_dt)
     yield ("", history, {"path": audio_path} if audio_path else None)
-
-
-def _fmt(text: str) -> list:
-    return [{"text": text, "type": "text"}]
-
-
-def _flatten(content):
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "".join(c.get("text", "") for c in content if isinstance(c, dict))
-    return str(content or "")

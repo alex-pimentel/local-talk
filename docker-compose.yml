@@ -1,5 +1,7 @@
 services:
+  # ── Optional services (profile: full) ──
   postgres:
+    profiles: [full]
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: langfuse
@@ -16,6 +18,7 @@ services:
     restart: unless-stopped
 
   langfuse:
+    profiles: [full]
     image: langfuse/langfuse:2
     ports:
       - "4000:3000"
@@ -24,10 +27,30 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql://langfuse:langfuse@postgres:5432/langfuse
-      NEXTAUTH_SECRET: localtalk-dev-secret-change-in-prod
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-localtalk-dev-secret}
       NEXTAUTH_URL: http://localhost:4000
       TELEMETRY_ENABLED: "false"
       LANGFUSE_ENABLE_EXPERIMENTAL: "false"
+    networks: [localtalk]
+    restart: unless-stopped
+
+  # ── Core services (always run) ──
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-password123}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     networks: [localtalk]
     restart: unless-stopped
 
@@ -55,13 +78,22 @@ services:
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-local}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-local}
       LANGFUSE_HOST: ${LANGFUSE_HOST:-http://langfuse:3000}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-http://minio:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-admin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-password123}
+      MINIO_BUCKET: ${MINIO_BUCKET:-localtalk-audio}
     volumes:
       - tts_cache:/root/.cache/huggingface
     depends_on:
       ollama:
         condition: service_started
-      langfuse:
+      minio:
         condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     networks: [localtalk]
     restart: unless-stopped
 
@@ -74,10 +106,31 @@ services:
     networks: [localtalk]
     restart: unless-stopped
 
+  restic:
+    profiles: [full]
+    image: ghcr.io/djmaze/resticker:latest
+    environment:
+      RESTIC_REPOSITORY: /backup
+      RESTIC_PASSWORD: ${RESTIC_PASSWORD:-localtalk-backup}
+      SCHEDULE: ${RESTIC_SCHEDULE:-@daily}
+      BACKUP_CRON: ${RESTIC_SCHEDULE:-@daily}
+      BACKUP_PATHS: /data
+      FORGET_ARGS: --keep-daily 7 --keep-weekly 4 --keep-monthly 3
+      TZ: ${TZ:-UTC}
+    volumes:
+      - restic_repo:/backup
+      - minio_data:/data:ro
+    depends_on:
+      - minio
+    networks: [localtalk]
+    restart: unless-stopped
+
 volumes:
   pgdata:
   tts_cache:
   ollama_models:
+  minio_data:
+  restic_repo:
 
 networks:
   localtalk:

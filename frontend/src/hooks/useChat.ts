@@ -3,22 +3,21 @@ import { useState, useRef, useCallback } from "react";
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
+  audioUrl?: string | null;
 }
 
 export function useChat() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [streaming, setStreaming] = useState(false);
-  const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const send = useCallback(
-    async (text: string, model: string, voice: string) => {
+    async (text: string, model: string, voice: string, language: string = "english") => {
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
 
       setStreaming(true);
-      setAudioUrl(null);
 
       const history = messages.map((m) => ({
         role: m.role,
@@ -29,7 +28,7 @@ export function useChat() {
         const res = await fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message: text, history, model, voice }),
+          body: JSON.stringify({ message: text, history, model, voice, language }),
           signal: ctrl.signal,
         });
 
@@ -48,8 +47,8 @@ export function useChat() {
           buffer = lines.pop() || "";
 
           for (const line of lines) {
-            if (line.startsWith("event: chunk")) {
-              // next line has data
+            if (line.startsWith("event: ")) {
+              continue;
             } else if (line.startsWith("data: ")) {
               try {
                 const data = JSON.parse(line.slice(6));
@@ -64,13 +63,8 @@ export function useChat() {
                   setMessages([
                     ...prev,
                     { role: "user", content: extractText(h[h.length - 2]?.content) },
-                    { role: "assistant", content: text },
+                    { role: "assistant", content: text, audioUrl: data.audio?.path ? `/api/audio/${data.audio.path}` : null },
                   ]);
-                }
-                if (data.audio?.path) {
-                  setAudioUrl(
-                    `/api/tts?text=${encodeURIComponent(extractText(h?.[h.length - 1]?.content || ""))}&voice=${voice}`,
-                  );
                 }
               } catch {
                 /* skip malformed lines */
@@ -89,10 +83,9 @@ export function useChat() {
 
   const clear = useCallback(() => {
     setMessages([]);
-    setAudioUrl(null);
   }, []);
 
-  return { messages, streaming, audioUrl, send, clear };
+  return { messages, streaming, send, clear };
 }
 
 function extractText(content: any): string {

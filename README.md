@@ -8,105 +8,118 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)
 ![Ollama](https://img.shields.io/badge/Ollama-local-000000?logo=ollama&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker_Compose-2496ED?logo=docker&logoColor=white)
+![MinIO](https://img.shields.io/badge/MinIO-FE2C25?logo=minio&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-**Chat离线 com IA, 100% local, com resposta em voz.**
+**Offline AI Chat with voice responses, 100% local.**
 
-> ⚠️ **Versão Beta** — Atualmente apenas com saída em áudio (text-to-speech). Reconhecimento de voz (speech-to-text) está nos planos.
+> ⚠️ **Beta Version** — Currently text-to-speech only (speech-to-text planned for future releases).
 
-O Local Talk é uma aplicação full-stack Dockerizada que permite conversar com modelos de linguagem (LLMs) rodando inteiramente na sua máquina — sem depender de APIs externas. Cada resposta do assistente é automaticamente convertida em áudio via TTS offline, proporcionando uma experiência conversacional completa e privada.
+Local Talk is a full-stack Dockerized application that lets you chat with LLMs running entirely on your machine — no external APIs required. Every assistant response is automatically converted to audio via offline TTS, delivering a complete conversational experience with full privacy.
 
 ---
 
 ## Stack
 
-| Camada | Tecnologia | Função |
+| Layer | Technology | Role |
 |---|---|---|
-| **Frontend** | React 18 + TypeScript + Vite + Tailwind CSS | Interface de chat responsiva com streaming em tempo real via SSE |
-| **Backend** | Python 3.12 + FastAPI + Uvicorn | API REST com streaming, integração Ollama e geração de áudio |
-| **LLM** | Ollama (local) | Inferência de modelos de linguagem (padrão: Qwen 3.5 0.8B) |
-| **TTS** | Pocket TTS (Kyutai) | Síntese de voz 100% local, CPU-only, offline |
-| **Observabilidade** | Langfuse + PostgreSQL | Tracing opcional de chamadas LLM e TTS (opcional) |
-| **Infra** | Docker Compose | Orquestração de todos os serviços |
+| **Frontend** | React 18 + TypeScript + Vite + Tailwind CSS | Responsive chat UI with real-time SSE streaming |
+| **Backend** | Python 3.12 + FastAPI + Uvicorn | REST API with streaming, Ollama integration, audio generation |
+| **LLM** | Ollama (local) | Local LLM inference (default: Qwen 3.5 0.8B) |
+| **TTS** | Pocket TTS (Kyutai) | 100% local, CPU-only, offline speech synthesis |
+| **Storage** | MinIO (S3-compatible) | Persistent audio file storage |
+| **Observability** | Langfuse + PostgreSQL | Optional LLM call tracing |
+| **Backup** | Restic | Automated daily backups |
+| **Infra** | Docker Compose | Multi-service orchestration |
 
 ---
 
-## Funcionalidades
+## Features
 
-- **Chat streaming** — Respostas do LLM são exibidas em tempo real via SSE
-- **Seleção de modelo** — Escolha entre qualquer modelo disponível no Ollama
-- **Voz integrada** — TTS automático ao final de cada resposta; 8 vozes embutidas
-- **Benchmark** — Script para medir tokens/s, latência e performance dos modelos
-- **100% offline** — Nenhum dado sai da sua máquina (exceto Langfuse, que é opcional)
-- **Interface escura** — UI moderna em dark mode com Tailwind
+- **Streaming chat** — LLM responses displayed in real-time via SSE
+- **Model selection** — Pick any model available in your local Ollama
+- **Voice output** — Automatic TTS on every response; 8 built-in voices
+- **Language selection** — Force the LLM to respond in your chosen language (English, Portuguese, Spanish, French, German)
+- **Persistent audio** — Every response audio is saved; replay or download anytime
+- **Benchmark** — Script to measure tokens/s, latency, and model throughput
+- **100% offline** — No data leaves your machine (Langfuse is optional)
+- **Dark UI** — Modern dark mode interface with Tailwind CSS
 
-![Screenshot da interface do Local Talk](dev-docs/img/Screenshot_beta.jpg)
+![Screenshot of Local Talk interface](dev-docs/img/Screenshot_beta.jpg)
 
 ---
 
 ## Benchmark
 
-A pasta `benchmarks/` contém um script autônomo para avaliação de performance dos modelos:
+The `benchmarks/` folder contains a standalone script for model performance evaluation:
 
 ```
 benchmarks/
-├── benchmark.py          # Script de benchmark (httpx)
-├── Dockerfile            # Container para execução isolada
-├── requirements.txt      # Dependências (httpx)
+├── benchmark.py          # Benchmark script (httpx)
+├── Dockerfile            # Container for isolated execution
+├── requirements.txt      # Dependencies (httpx)
 ├── test_sets/
-│   └── questions.json    # 10 perguntas em português
-└── results/              # Resultados salvos em JSON (gitignorado)
+│   ├── questions.json    # 10 questions in Portuguese
+│   └── questions_en.json # 10 questions in English
+└── results/              # JSON results (gitignored)
 ```
 
-**O que ele mede:**
-- Tokens por segundo (tokens/s)
-- Duração total por pergunta
-- Latência média do modelo
-- Sumário consolidado dos resultados
+**What it measures:**
+- Tokens per second (tokens/s)
+- Total duration per question
+- Average model latency
+- Consolidated summary
 
-**Como executar:**
+**How to run:**
 
 ```bash
 make benchmark
-# ou diretamente:
+# or directly:
 docker compose exec backend python3 benchmarks/benchmark.py
 ```
 
-Os resultados são salvos em `benchmarks/results/benchmark_YYYYMMDD_HHMMSS.json` com:
-- Modelo utilizado
-- Timestamp da execução
-- Métricas individuais por pergunta
-- Sumário (média de tokens/s, duração média, total de tokens)
+Results are saved to `benchmarks/results/benchmark_YYYYMMDD_HHMMSS.json` including:
+- Model name
+- Timestamp
+- Per-question metrics
+- Summary (avg tokens/s, avg duration, total tokens)
 
 ---
 
-## Arquitetura
+## Architecture
 
 ```
-                     ┌──────────────────┐
-                     │    Frontend      │
-                     │  React + Vite    │
-                     │     :5173        │
-                     └──────┬───────────┘
-                            │ HTTP / SSE
-                     ┌──────▼───────────┐
-                     │    Backend       │
-                     │   FastAPI        │
-                     │     :8000        │
-                     └──┬────┬──────────┘
-                        │    │
-               ┌────────▼┐ ┌─▼──────────┐
-               │ Ollama  │ │ Pocket TTS  │
-               │ :11434  │ │ (CPU-only)  │
-               └─────────┘ └────────────┘
+postgres ── langfuse (optional)
+   │
+   ├── ollama ── backend ── frontend
+   │                │
+   │           ┌────▼────┐
+   │           │  MinIO  │
+   │           │ :9000/  │
+   │           │ :9001   │
+   │           └────┬────┘
+   │                │
+   │           ┌────▼────┐
+   │           │ Restic  │  (auto backup @daily)
+   │           └─────────┘
 ```
+
+### Data flow
+
+1. User types a message in the React frontend
+2. Frontend sends `POST /api/chat` with `{ message, history, model, voice, language }`
+3. Backend streams the LLM response from Ollama via SSE, yielding partial text chunks
+4. After the full text is received, backend runs TTS and stores the audio in MinIO
+5. Backend sends a final SSE event with the audio URL
+6. Frontend displays the text incrementally and shows an audio player for the response
+7. Users can replay or download any past audio response
 
 ---
 
-## Como executar
+## Quick Start
 
 ```bash
-git clone https://github.com/seu-usuario/local-talk.git
+git clone https://github.com/your-username/local-talk.git
 cd local-talk
 
 cp .env.example .env
@@ -114,7 +127,8 @@ cp .env.example .env
 docker compose up -d
 
 # Frontend: http://localhost:5173
-# Langfuse: http://localhost:4000 (opcional)
+# MinIO Console: http://localhost:9001 (admin / password123)
+# Langfuse: http://localhost:4000 (optional)
 
 make test
 make benchmark
@@ -122,6 +136,68 @@ make benchmark
 
 ---
 
-## Próximos passos
+## Project Structure
 
-Consulte `dev-docs/REVIEW.md` para uma análise detalhada do projeto e sugestões de melhoria para a próxima versão.
+```
+localtalk/
+├── README.md                # This file
+├── docker-compose.yml       # Multi-service orchestration
+├── Makefile                 # Automation targets
+├── pyproject.toml           # Python project config
+├── .env.example             # Environment template
+│
+├── backend/
+│   ├── Dockerfile
+│   ├── requirements.txt
+│   ├── docker-entrypoint.sh
+│   └── app/
+│       ├── main.py          # FastAPI app + routes
+│       ├── chat.py          # LLM chat logic
+│       ├── tts.py           # TTS generation
+│       ├── minio_client.py  # MinIO S3 storage client
+│       ├── config.py        # Pydantic settings
+│       ├── models.py        # Pydantic request/response models
+│       ├── utils.py         # Shared utilities
+│       └── langfuse_client.py
+│
+├── frontend/
+│   ├── Dockerfile
+│   ├── package.json
+│   ├── vite.config.ts
+│   ├── tailwind.config.js
+│   └── src/
+│       ├── main.tsx
+│       ├── App.tsx
+│       ├── index.css
+│       ├── components/
+│       │   ├── ChatInterface.tsx
+│       │   ├── MessageBubble.tsx
+│       │   ├── AudioPlayer.tsx
+│       │   └── EmptyState.tsx
+│       └── hooks/
+│           └── useChat.ts
+│
+├── benchmarks/
+│   ├── benchmark.py
+│   ├── Dockerfile
+│   ├── requirements.txt
+│   └── test_sets/
+│       ├── questions.json
+│       └── questions_en.json
+│
+├── dev-docs/
+│   ├── REVIEW.md            # Technical review & improvement plan
+│   └── img/
+│       └── Screenshot_beta.jpg
+│
+└── tests/
+    ├── test_api.py
+    ├── test_tts.py
+    └── conftest.py
+```
+
+---
+
+## Next Steps
+
+See `dev-docs/REVIEW.md` for a detailed technical analysis and improvement roadmap.

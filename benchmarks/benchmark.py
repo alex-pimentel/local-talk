@@ -1,7 +1,7 @@
 """
-Benchmark de performance do Local Talk.
+Local Talk performance benchmark.
 
-Uso:
+Usage:
     python benchmark.py [--host http://backend:8000] [--model qwen3.5:4b]
 """
 
@@ -15,7 +15,9 @@ import httpx
 
 HOST = sys.argv[2] if len(sys.argv) > 2 else os.getenv("API_HOST", "http://backend:8000")
 MODEL = sys.argv[4] if len(sys.argv) > 4 else os.getenv("MODEL", "qwen3.5:4b")
-QUESTIONS_FILE = Path(__file__).parent / "test_sets" / "questions.json"
+QUESTIONS_FILE = Path(__file__).parent / "test_sets" / "questions_en.json"
+if not QUESTIONS_FILE.exists():
+    QUESTIONS_FILE = Path(__file__).parent / "test_sets" / "questions.json"
 RESULTS_DIR = Path(__file__).parent / "results"
 
 
@@ -58,11 +60,11 @@ def run_benchmark():
                 r = data["results"][0]
                 r["benchmark_duration_s"] = round(dt, 2)
                 results.append(r)
-                print(f"    ✓ {r['tokens']} tokens em {dt:.1f}s ({r['tokens_per_second']} tok/s)")
+                print(f"    ✓ {r['tokens']} tokens in {dt:.1f}s ({r['tokens_per_second']} tok/s)")
             else:
-                print("    ✗ sem resultados")
+                print("    ✗ no results")
         except Exception as e:
-            print(f"    ✗ erro: {e}")
+            print(f"    ✗ error: {e}")
 
     # Summary
     if results:
@@ -71,11 +73,11 @@ def run_benchmark():
         total_tokens = sum(r["tokens"] for r in results)
 
         print(f"\n{'=' * 60}")
-        print("  Resumo")
-        print(f"  Total perguntas: {len(results)}")
+        print("  Summary")
+        print(f"  Total questions: {len(results)}")
         print(f"  Total tokens: {total_tokens}")
-        print(f"  Tempo medio: {avg_dur:.2f}s")
-        print(f"  Tokens/s medio: {avg_tps:.2f}")
+        print(f"  Avg duration: {avg_dur:.2f}s")
+        print(f"  Avg tokens/s: {avg_tps:.2f}")
         print(f"{'=' * 60}\n")
 
         # Save
@@ -97,9 +99,9 @@ def run_benchmark():
                 f,
                 indent=2,
             )
-        print(f"  Resultados salvos em: {out}")
+        print(f"  Results saved to: {out}")
     else:
-        print("\n  Nenhum resultado obtido.")
+        print("\n  No results obtained.")
 
     return results
 

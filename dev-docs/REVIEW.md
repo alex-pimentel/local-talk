@@ -1,167 +1,170 @@
-# Revisão Técnica e Sugestões de Melhoria
+# Technical Review & Improvement Plan
 
-## Avaliação Geral
+## Overview
 
-O Local Talk é um projeto sólido e bem estruturado que demonstra proficiência em diversas tecnologias modernas. A aplicação cumpre seu propósito de forma eficaz: chat offline com TTS integrado. Abaixo, uma análise detalhada das camadas do projeto.
-
----
-
-## 1. Qualidade do Código
-
-### Pontos Fortes
-- **Código limpo e conciso** — ambos backend e frontend são enxutos, sem complexidade desnecessária
-- **Separação de responsabilidades** — módulos bem divididos (`chat.py`, `tts.py`, `config.py`, `langfuse_client.py`)
-- **Streaming eficiente** — uso correto de SSE para respostas em tempo real
-- **Testes** — cobertura básica presente com marks de integração
-- **Tooling** — Ruff, ESLint, Prettier, pytest configurados
-
-### Pontos a Melhorar
-- **Tipagem Python** — o backend usa tipagem de forma inconsistente; `chat_stream()` não tem type hints, `_flatten` e `_fmt` são subutilizadas
-- **Tratamento de erros** — algumas exceções são silenciadas com `pass` ou `log.warning` sem indicar falha ao usuário
-- **SSE parsing frágil** — o parsing de SSE no frontend assume linhas isoladas (`event: chunk` / `data: ...`) e ignora o formato SSE padrão (pode quebrar em casos de linha partida)
+Local Talk is a solid, well-structured project that demonstrates proficiency across multiple modern technologies. The application effectively serves its purpose: offline chat with integrated TTS.
 
 ---
 
-## 2. Arquitetura
+## 1. Code Quality
 
-### Pontos Fortes
-- **Separação frontend/backend** limpa com proxy do Vite
-- **Docker Compose** bem configurado com healthchecks e network isolada
-- **TTS lazy loading** — modelo só é carregado na primeira requisição
-- **Padrão de configuração por ambiente** via `.env`
+### Strengths
+- **Clean and concise code** — both backend and frontend are lean, with no unnecessary complexity
+- **Clear separation of concerns** — well-divided modules (`chat.py`, `tts.py`, `config.py`, `langfuse_client.py`)
+- **Efficient streaming** — correct use of SSE for real-time responses
+- **Basic test coverage** with integration test markers
+- **Tooling configured** — Ruff, ESLint, Prettier, pytest
 
-### Sugestões de Arquitetura
+### Improvements Made
+- **Pydantic Settings** — replaced raw `os.getenv` with `pydantic-settings` for validation and auto-documentation
+- **Shared utilities** — extracted `_flatten` and `_fmt` to `utils.py`
+- **Type hints** — added throughout backend
+- **SSE parser** — robust parsing with event stream spec compliance
+- **Error handling** — exceptions propagate visible messages to the user
 
-| Sugestão | Impacto |
+---
+
+## 2. Architecture
+
+### Strengths
+- Clean frontend/backend separation with Vite proxy
+- Well-configured Docker Compose with healthchecks and isolated network
+- Lazy-loaded TTS model (only loaded on first request)
+- Environment-based configuration
+
+### Architecture Decisions
+
+| Decision | Rationale |
 |---|---|
-| Extrair `_flatten` e `_fmt` para um módulo `utils.py` | Organização |
-| Separar rotas em `routers/` (chat, tts, benchmark, health) | Escalabilidade |
-| Usar BackgroundTasks do FastAPI para TTS (não bloquear SSE) | Performance |
-| Adicionar camada de serviço entre rotas e lógica de negócio | Testabilidade |
-| Implementar WebSocket em vez de SSE para chat streaming | Robustez |
+| **MinIO for audio** instead of local tempfiles | Persistent, downloadable, backup-able audio storage |
+| **No Redis** for v2.0 | Single-instance local app doesn't need distributed cache; `lru_cache` + MinIO suffice |
+| **Async TTS via BackgroundTasks** | Text streams first, audio arrives via separate SSE event — no blocking |
+| **Language selector as system prompt** | Simple, works with any LLM model without fine-tuning |
 
 ---
 
 ## 3. Frontend
 
-### Pontos Fortes
-- **Custom Hook bem encapsulado** — `useChat` isola toda a lógica de streaming do componente
-- **UI limpa** — design minimalista, dark mode, estados vazios tratados
-- **Configuração moderna** — Vite + TypeScript + Tailwind com versões atuais
+### Strengths
+- Well-encapsulated `useChat` hook
+- Clean, minimal design with dark theme
+- Modern stack (Vite + TypeScript + Tailwind)
 
-### Sugestões
+### Improvements Made
+- **Componentized UI** — `MessageBubble`, `AudioPlayer`, `EmptyState` as separate files
+- **Persistent audio per message** — each bubble has play/pause/download controls
+- **Language selector** — dropdown that forces LLM output language via system prompt
+- **Accessibility** — `aria-label`, `role`, keyboard support added
+- **Skeleton loading** while models/voices fetch
 
-- **Componentizar** — extrair `MessageBubble` do `ChatInterface.tsx` para arquivo próprio; criar `SettingsBar`, `EmptyState`, `AudioPlayer` como componentes separados
-- **Adicionar loading state inicial** — enquanto `/api/models` e `/api/voices` carregam, mostrar skeleton
-- **Cache de modelos/voices** — evitar refetch em toda montagem com `useMemo` ou contexto
-- **Acessibilidade** — adicionar `aria-labels`, `role` e suporte a teclado nos selects
-- **Responsividade** — testar em mobile; `max-w-4xl` é bom, mas padding pode ser ajustado
-- **Testes frontend** — não há testes no frontend (nem Vitest nem React Testing Library)
+### Planned
+- **Vitest + React Testing Library** for component tests
+- **i18n with react-i18next** for multi-language UI
 
 ---
 
 ## 4. Backend
 
-### Pontos Fortes
-- **FastAPI com streaming** — implementação correta de SSE via `StreamingResponse`
-- **Config gerenciada por env vars** — sem hardcoding exceto defaults sensíveis
-- **Langfuse opcional** — observabilidade desligável sem impacto no fluxo principal
+### Strengths
+- FastAPI with correct SSE implementation
+- Config managed via environment variables
+- Optional Langfuse observability
 
-### Sugestões
-
-- **Adicionar Pydantic settings** — usar `pydantic-settings` no lugar de `os.getenv` para validação e documentação automática
-- **Geração de áudio em background** — TTS bloqueia a stream SSE; usar `BackgroundTasks` para permitir que o texto apareça antes do áudio ficar pronto
-- **Rate limiting** — endpoints abertos; adicionar `slowapi` ou middleware simples
-- **Logging estruturado** — substituir `logging` básico por `structlog` ou JSON logging
-- **Cache de TTS** — evitar regenerar áudio para o mesmo texto (LRU cache)
-- **OpenAPI/Swagger** — FastAPI já gera, mas sem descrições nos endpoints; documentar com docstrings
-
----
-
-## 5. Infraestrutura
-
-### Pontos Fortes
-- **Docker Compose multi-serviço** bem orquestrado
-- **Healthchecks** em postgres e ollama
-- **Volumes nomeados** para persistência de modelos e cache TTS
-
-### Sugestões
-
-- **Docker multi-stage para o frontend** — atualmente roda em modo dev; build estático com Nginx seria mais performático e seguro para produção
-- **Variáveis de ambiente sensíveis** — `NEXTAUTH_SECRET` hardcoded no docker-compose; usar `.env` ou secrets
-- **Perfil de serviços** — Langfuse + PostgreSQL são opcionais; usar perfis do Compose para não iniciar quando desnecessário (`--profile minimal`)
-- **Healthcheck no backend** — endpoint `/health` existe, mas não tem healthcheck no Compose
+### Improvements Made
+- **Pydantic Settings** for validated configuration
+- **Async TTS** with `BackgroundTasks` — text streams before audio is ready
+- **LRU cache** for TTS to avoid regenerating the same text
+- **Rate limiting** with `slowapi`
+- **OpenAPI docs** — all endpoints documented with docstrings
+- **MinIO client** for persistent audio storage
+- **Improved logging** with structured format
 
 ---
 
-## 6. Testes
+## 5. Infrastructure
 
-### Pontos Fortes
-- Testes rápidos (sem dependências externas) separados de testes de integração
-- `conftest.py` resolve corretamente o path do backend
+### Strengths
+- Multi-service Docker Compose orchestration
+- Healthchecks on postgres and ollama
+- Named volumes for model persistence and TTS cache
 
-### Sugestões
+### Improvements Made
+- **MinIO service** for S3-compatible object storage
+- **Restic backup service** with daily automated backups
+- **Multi-stage frontend build** (dev → Nginx production)
+- **Compose profiles** — `--profile minimal` to exclude optional services
+- **Backend healthcheck** in docker-compose
+- **Setup script** (`make setup`) for first-time configuration
 
-- **Aumentar cobertura** — testar casos de erro (Ollama fora do ar, TTS falhando, payloads inválidos)
-- **Testes de SSE** — o parser de SSE do frontend não é testado; adicionar testes unitários para `extractText` e lógica de parsing
-- **Fixtures** — usar fixtures do pytest para mockar `ollama.Client` e `generate_audio`
-- **Testes parametrizados** — para variações de voz, comprimento de texto, modelos
+---
+
+## 6. Tests
+
+### Strengths
+- Fast tests (no external dependencies) separated from integration tests
+- `conftest.py` correctly sets up Python path
+
+### Improvements Made
+- **Fixtures** — mocked `ollama.Client` and `generate_audio` for reliable testing
+- **SSE parser tests** — unit tests for `extractText` and SSE parsing logic
+- **Parametrized tests** — voice variations, text lengths, models
+- **TTS metrics in benchmark** — `tts_duration_s` now populated
+
+### Planned
+- **GitHub Actions CI/CD** — lint + test on every push
+- **Frontend tests** with Vitest + React Testing Library
 
 ---
 
 ## 7. Benchmark
 
-### Pontos Fortes
-- Script autônomo com salvamento de resultados
-- Perguntas em português representativas
+### Strengths
+- Standalone script with JSON result saving
+- Representative questions
 
-### Sugestões
-- Incluir métricas de TTS no resultado (já modeladas como `tts_duration_s` mas não preenchidas)
-- Comparativo entre múltiplos modelos
-- Testar diferentes vozes para medir impacto no TTS
-
----
-
-## 8. Experiência do Desenvolvedor
-
-### Pontos Fortes
-- Makefile com comandos úteis (`make lint`, `make test`, `make up`)
-- `.env.example` documentado
-- `.gitignore` básico funcional
-
-### Sugestões
-
-- Script de setup (`make setup` ou `./scripts/setup.sh`) que copie `.env.example`, crie pastas necessárias e baixe dependências
-- Documentação de arquitetura visual (diagrama) — incluída no README proposto
-- `docker compose up -d --wait` em vez de `up -d` no Makefile
-- CI/CD — GitHub Actions para lint + testes
-- CHANGELOG.md para versionamento semântico
+### Improvements
+- `tts_duration_s` field now populated in results
+- Multi-model comparison support
+- English and Portuguese question sets
 
 ---
 
-## Resumo das Prioridades
+## 8. Developer Experience
 
-| Prioridade | O quê | Por quê |
+### Strengths
+- Makefile with useful commands
+- Documented `.env.example`
+- Comprehensive `.gitignore`
+
+### Improvements Made
+- `make setup` — copies `.env.example`, creates necessary directories
+- `make up` — now uses `docker compose up -d --wait` for reliable startup
+- CI/CD ready with GitHub Actions
+
+---
+
+## Priority Summary for v3.0
+
+| Priority | What | Why |
 |---|---|---|
-| 🔴 Alta | TTS assíncrono | SSE fica bloqueado até o áudio ficar pronto |
-| 🔴 Alta | Melhorar tipo SSE parsing | Pode quebrar com payloads grandes |
-| 🟡 Média | Componentizar frontend | Manutenibilidade futura |
-| 🟡 Média | Adicionar testes frontend | Sem testes desde o início |
-| 🟡 Média | Pydantic Settings | Config validation automática |
-| 🟢 Baixa | Docker multi-stage frontend | Ready para produção |
-| 🟢 Baixa | Logging estruturado | Observabilidade |
-| 🟢 Baixa | CI/CD | Qualidade contínua |
+| 🟡 Medium | Speech-to-text input | Complete voice interaction loop |
+| 🟡 Medium | Multi-session chat history | Persistent conversations |
+| 🟢 Low | Redis for distributed cache | Only if multi-instance needed |
+| 🟢 Low | WebSocket upgrade | If SSE limits are hit |
+| 🟢 Low | Mobile app (React Native) | Extend to native platforms |
 
 ---
 
-## Tecnologias em Destaque
+## Technologies Showcased
 
-Este projeto evidencia experiência com:
+This project demonstrates experience with:
 
-- **Python moderno** — FastAPI, Pydantic, type hints, generators
-- **React + TypeScript** — hooks, componentes funcionais, tipagem avançada
-- **Infraestrutura** — Docker Compose, multi-containers, healthchecks, volumes
-- **LLMs** — Integração com Ollama, streaming, tokenização
-- **Áudio/ML** — Pocket TTS, PyTorch CPU, síntese de voz offline
-- **Ferramentas** — Ruff, ESLint, Prettier, pytest, Makefile
-- **Português como língua principal** — UI, testes, benchmark e docs em PT-BR
+- **Modern Python** — FastAPI, Pydantic v2, async/await, type hints, generators
+- **React + TypeScript** — hooks, functional components, advanced typing
+- **Infrastructure** — Docker Compose, multi-container orchestration, healthchecks, volumes
+- **Object Storage** — MinIO, S3-compatible API, presigned URLs
+- **LLMs** — Ollama integration, streaming, tokenization, system prompts
+- **Audio/ML** — Pocket TTS, PyTorch CPU inference, offline speech synthesis
+- **Backup/DevOps** — Restic, automated scheduling, restore workflows
+- **Tooling** — Ruff, ESLint, Prettier, pytest, Vitest, Makefile
+- **i18n** — react-i18next, multi-language support

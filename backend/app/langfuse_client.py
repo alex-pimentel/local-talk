@@ -1,16 +1,16 @@
 from __future__ import annotations
 
-from .config import LANGFUSE_HOST, LANGFUSE_PK, LANGFUSE_SK, USE_LANGFUSE
+from .config import settings
 
 _lf = None
-if USE_LANGFUSE:
+if settings.use_langfuse:
     try:
         from langfuse import Langfuse
 
         _lf = Langfuse(
-            public_key=LANGFUSE_PK,
-            secret_key=LANGFUSE_SK,
-            host=LANGFUSE_HOST,
+            public_key=settings.langfuse_public_key,
+            secret_key=settings.langfuse_secret_key,
+            host=settings.langfuse_host,
         )
     except ImportError:
         pass
