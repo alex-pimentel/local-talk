@@ -38,17 +38,11 @@ export function useChat() {
   const messagesRef = useRef<ChatMessage[]>([]);
   const convIdRef = useRef<string | null>(null);
   const autoPlayRef = useRef(true);
-  messagesRef.current = messages;
-  convIdRef.current = conversationId;
 
-  // Load conversations on mount, restore last active
   useEffect(() => {
-    fetchConversations();
-    const saved = localStorage.getItem("lt_conv");
-    if (saved) {
-      loadConversation(saved);
-    }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    messagesRef.current = messages;
+    convIdRef.current = conversationId;
+  });
 
   const fetchConversations = async () => {
     try {
@@ -105,6 +99,17 @@ export function useChat() {
       /* ignore */
     }
   }, []);
+
+  // Load conversations on mount, restore last active
+  useEffect(() => {
+    void (async () => {
+      await fetchConversations();
+      const saved = localStorage.getItem("lt_conv");
+      if (saved) {
+        await loadConversation(saved);
+      }
+    })();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const deleteConversation = useCallback(
     async (cid: string) => {

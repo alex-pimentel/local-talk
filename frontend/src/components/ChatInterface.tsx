@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { useChat } from "../hooks/useChat";
+import { useLiveVoice } from "../hooks/useLiveVoice";
 import { ConversationSidebar } from "./ConversationSidebar";
 import { MessageBubble } from "./MessageBubble";
 import { EmptyState } from "./EmptyState";
@@ -14,15 +15,18 @@ interface FileAttachment {
 export function ChatInterface() {
   const [input, setInput] = useState("");
   const [model, setModel] = useState("qwen2.5:0.5b");
-  const [voice, setVoice] = useState("alba");
+  const [voice, setVoice] = useState("af_nova");
   const [language, setLanguage] = useState("english");
   const [models, setModels] = useState<string[]>(["qwen2.5:0.5b"]);
-  const [voices, setVoices] = useState<string[]>(["alba"]);
+  const [voices, setVoices] = useState<string[]>(["af_nova"]);
   const [languages, setLanguages] = useState<string[]>(["english"]);
   const [attachedFiles, setAttachedFiles] = useState<FileAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const [autoPlay, setAutoPlay] = useState(true);
+  const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
 
   const {
     messages,
@@ -37,6 +41,15 @@ export function ChatInterface() {
     renameConversation,
     setAutoPlay: setHookAutoPlay,
   } = useChat();
+
+  const {
+    state: voiceState,
+    start: startVoice,
+    stop: stopVoice,
+    agentSpeaking,
+  } = useLiveVoice();
+  const isVoiceActive = voiceState === "connected" || voiceState === "connecting";
+
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -81,6 +94,41 @@ export function ChatInterface() {
 
   const removeFile = (index: number) => {
     setAttachedFiles((prev) => prev.filter((_, j) => j !== index));
+  };
+
+  const toggleRecording = async () => {
+    if (recording) {
+      mediaRecorderRef.current?.stop();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mediaRecorder = new MediaRecorder(stream, { mimeType: "audio/webm" });
+      mediaRecorderRef.current = mediaRecorder;
+      const chunks: Blob[] = [];
+      mediaRecorder.ondataavailable = (e) => chunks.push(e.data);
+      mediaRecorder.onstop = async () => {
+        for (const track of stream.getTracks()) track.stop();
+        setRecording(false);
+        setTranscribing(true);
+        const blob = new Blob(chunks, { type: "audio/webm" });
+        const formData = new FormData();
+        formData.append("file", blob, "recording.webm");
+        try {
+          const res = await fetch("/api/stt", { method: "POST", body: formData });
+          const data = await res.json();
+          if (data.text) setInput((prev) => (prev ? prev + " " + data.text : data.text));
+        } catch {
+          /* ignore */
+        } finally {
+          setTranscribing(false);
+        }
+      };
+      mediaRecorder.start();
+      setRecording(true);
+    } catch {
+      alert("Microphone access denied or not available");
+    }
   };
 
   const handleSend = async () => {
@@ -223,12 +271,19 @@ export function ChatInterface() {
         >
           {messages.length === 0 && !streaming && <EmptyState />}
           {messages.map((msg, i) => (
-            <MessageBubble key={i} msg={msg} />
+            <MessageBubble key={`msg-${i}`} msg={msg} />
           ))}
           {streaming && messages.length > 0 && messages[messages.length - 1].role === "assistant" && (
             <div className="flex items-center gap-2 text-accent text-xs pl-3">
               <span className="w-2 h-2 rounded-full bg-accent animate-pulse" />
               generating response...
+            </div>
+          )}
+          {/* Agent speaking indicator */}
+          {agentSpeaking && (
+            <div className="flex items-center gap-2 text-accent text-xs pl-3">
+              <span className="w-2 h-2 rounded-full bg-accent animate-pulse" />
+              agent speaking...
             </div>
           )}
           {/* Drop zone hint */}
@@ -281,45 +336,103 @@ export function ChatInterface() {
 
         {/* Input */}
         <div className="py-4">
-          <div className="flex gap-2 items-center">
-            <input
-              type="file"
-              ref={fileInputRef}
-              onChange={handleFileSelect}
-              className="hidden"
-              aria-label="Upload file"
-            />
-            <button
-              className="bg-surface-2 hover:bg-white/10 disabled:opacity-30 rounded-xl px-3 py-3 text-sm transition"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={streaming || uploading}
-              aria-label="Attach file"
-              title="Attach file"
-            >
-              📎
-            </button>
-            <input
-              className="flex-1 bg-surface-2 rounded-xl px-4 py-3 text-sm outline-none border border-white/10 focus:border-accent transition placeholder:text-gray-600"
-              placeholder="Type your message... (or drop a file)"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && handleSend()}
-              disabled={streaming}
-              aria-label="Message input"
-            />
-            <button
-              className="bg-accent hover:bg-accent-light disabled:opacity-30 rounded-xl px-5 py-3 text-sm font-medium transition"
-              onClick={handleSend}
-              disabled={streaming || (!input.trim() && attachedFiles.length === 0)}
-              aria-label="Send message"
-            >
-              {streaming ? (
-              <span className="inline-block w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-            ) : (
-              "→"
-            )}
-            </button>
-          </div>
+          {isVoiceActive ? (
+            /* Live voice mode */
+            <div className="flex gap-2 items-center">
+              <div className="flex-1 bg-surface-2 rounded-xl px-4 py-3 text-sm flex items-center gap-2">
+                <span className={`w-2 h-2 rounded-full ${voiceState === "connected" ? "bg-green-500" : "bg-yellow-500 animate-pulse"}`} />
+                <span className="text-gray-300">
+                  {voiceState === "connecting" ? "Connecting..." : "Live voice active"}
+                </span>
+                {agentSpeaking && (
+                  <>
+                    <span className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse" />
+                    <span className="text-accent text-xs">agent speaking...</span>
+                  </>
+                )}
+              </div>
+              <button
+                className="bg-red-600 hover:bg-red-700 rounded-xl px-5 py-3 text-sm font-medium transition"
+                onClick={stopVoice}
+                aria-label="End voice call"
+              >
+                🔴 End Call
+              </button>
+            </div>
+          ) : (
+            /* Text input mode */
+            <div className="flex gap-2 items-center">
+              <input
+                type="file"
+                ref={fileInputRef}
+                onChange={handleFileSelect}
+                className="hidden"
+                aria-label="Upload file"
+              />
+              <button
+                className="bg-surface-2 hover:bg-white/10 disabled:opacity-30 rounded-xl px-3 py-3 text-sm transition"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={streaming || uploading || recording}
+                aria-label="Attach file"
+                title="Attach file"
+              >
+                📎
+              </button>
+              <button
+                className={`rounded-xl px-3 py-3 text-sm transition ${
+                  recording
+                    ? "bg-red-600 text-white animate-pulse"
+                    : "bg-surface-2 hover:bg-white/10 text-gray-300"
+                }`}
+                onClick={toggleRecording}
+                disabled={streaming || uploading || transcribing}
+                aria-label={recording ? "Stop recording" : "Start recording"}
+                title={recording ? "Stop recording" : "Record voice message"}
+              >
+                {transcribing ? (
+                  <span className="inline-block w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                ) : recording ? (
+                  "🔴"
+                ) : (
+                  "🎤"
+                )}
+              </button>
+              <button
+                className={`rounded-xl px-3 py-3 text-sm transition ${
+                  voiceState === "error"
+                    ? "bg-red-600 text-white"
+                    : "bg-surface-2 hover:bg-white/10 text-gray-300"
+                }`}
+                onClick={startVoice}
+                disabled={streaming || recording}
+                aria-label="Start live voice chat"
+                title="Live voice chat"
+              >
+                🎧
+              </button>
+              <input
+                className="flex-1 bg-surface-2 rounded-xl px-4 py-3 text-sm outline-none border border-white/10 focus:border-accent transition placeholder:text-gray-600"
+                placeholder="Type your message... (or drop a file)"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && handleSend()}
+                disabled={streaming}
+                aria-label="Message input"
+              />
+              <button
+                className="bg-accent hover:bg-accent-light disabled:opacity-30 rounded-xl px-5 py-3 text-sm font-medium transition"
+                onClick={handleSend}
+                disabled={streaming || (!input.trim() && attachedFiles.length === 0)}
+                aria-label="Send message"
+              >
+                {streaming ? (
+                <span className="inline-block w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+              ) : (
+                "→"
+              )}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

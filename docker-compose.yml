@@ -107,6 +107,121 @@ services:
     networks: [localtalk]
     restart: unless-stopped
 
+  # ── Live Voice Chat services ──
+  livekit-server:
+    image: livekit/livekit-server:latest
+    command: >
+      --dev
+      --bind 0.0.0.0
+      --port 7880
+      --rtc.tcp_port 7881
+      --udp-port 7882
+      --node-ip 127.0.0.1
+    ports:
+      - "${LIVEKIT_BIND_PORT:-7880}:7880"
+      - "${LIVEKIT_RTC_PORT:-7881}:7881"
+      - "${LIVEKIT_UDP_PORT:-7882}:7882/udp"
+    networks: [localtalk]
+    restart: unless-stopped
+
+  livekit-agent:
+    build: ./backend/live_agent
+    environment:
+      LIVEKIT_URL: ${LIVEKIT_URL:-ws://livekit-server:7880}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}
+      LLAMA_BASE_URL: ${LLAMA_BASE_URL:-http://ollama:11434/v1}
+      LLAMA_MODEL: ${LLAMA_MODEL:-qwen3.5:0.8b}
+      STT_BASE_URL: http://localhost:8002/v1
+      STT_MODEL: ${STT_MODEL:-Systran/faster-whisper-small}
+      TTS_BASE_URL: http://localhost:8880/v1
+      TTS_VOICE: ${TTS_VOICE:-af_nova}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - agent_cache:/root/.cache
+    depends_on:
+      livekit-server:
+        condition: service_started
+      ollama:
+        condition: service_started
+    networks: [localtalk]
+    restart: unless-stopped
+
+  # ── Observability (profile: monitor) ──
+  prometheus:
+    profiles: [monitor]
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./dev-docs/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    networks: [localtalk]
+    restart: unless-stopped
+
+  grafana:
+    profiles: [monitor]
+    image: grafana/grafana:latest
+    ports:
+      - "3001:3000"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_INSTALL_PLUGINS: ""
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./dev-docs/grafana/dashboards:/etc/grafana/provisioning/dashboards
+    depends_on:
+      - prometheus
+    networks: [localtalk]
+    restart: unless-stopped
+
+  cadvisor:
+    profiles: [monitor]
+    image: gcr.io/cadvisor/cadvisor:latest
+    privileged: true
+    devices:
+      - /dev/kmsg:/dev/kmsg
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+    ports:
+      - "8081:8080"
+    networks: [localtalk]
+    restart: unless-stopped
+
+  loki:
+    profiles: [monitor]
+    image: grafana/loki:latest
+    ports:
+      - "3100:3100"
+    volumes:
+      - ./dev-docs/loki-config.yml:/etc/loki/local-config.yml
+      - loki_data:/loki
+    command: -config.file=/etc/loki/local-config.yml
+    networks: [localtalk]
+    restart: unless-stopped
+
+  promtail:
+    profiles: [monitor]
+    image: grafana/promtail:latest
+    volumes:
+      - ./dev-docs/promtail-config.yml:/etc/promtail/config.yml
+      - /var/log:/var/log
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: -config.file=/etc/promtail/config.yml
+    networks: [localtalk]
+    restart: unless-stopped
+
+  jaeger:
+    profiles: [monitor]
+    image: jaegertracing/all-in-one:latest
+    ports:
+      - "16686:16686"
+    networks: [localtalk]
+    restart: unless-stopped
+
   restic:
     profiles: [full]
     image: ghcr.io/djmaze/resticker:latest
@@ -133,6 +248,10 @@ volumes:
   minio_data:
   restic_repo:
   lt_data:
+  agent_cache:
+  prometheus_data:
+  grafana_data:
+  loki_data:
 
 networks:
   localtalk:

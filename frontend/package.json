@@ -15,7 +15,8 @@
   },
   "dependencies": {
     "react": "^18.3",
-    "react-dom": "^18.3"
+    "react-dom": "^18.3",
+    "livekit-client": "^2.15"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -23,6 +24,7 @@
     "@types/react-dom": "^18.3",
     "@vitejs/plugin-react": "^4.3",
     "@testing-library/react": "^16.0",
+    "@playwright/test": "^1.52",
     "@testing-library/jest-dom": "^6.6",
     "autoprefixer": "^10.4",
     "eslint": "^10.0.1",

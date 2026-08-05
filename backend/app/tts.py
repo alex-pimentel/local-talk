@@ -1,55 +1,59 @@
 """
-TTS module using Pocket TTS (kyutai) — 100% local, CPU, offline.
-https://huggingface.co/kyutai/pocket-tts
+TTS module using Kokoro (HTTP client).
+
+Kokoro runs as a separate uvicorn server in the livekit-agent container
+at ``config.settings.kokoro_tts_url``.  This module calls it via the
+OpenAI-compatible ``/v1/audio/speech`` endpoint.
+
+Fallback: if Kokoro is unreachable, returns None (the caller handles it).
 """
 
 import logging
-import os
 import tempfile
 
+import httpx
+
+from .config import settings
 from .minio_client import get_audio, upload_audio
 
 log = logging.getLogger("localtalk")
 
-_BUILTIN_VOICES = [
-    "alba",
-    "marius",
-    "javert",
-    "jean",
-    "fantine",
-    "cosette",
-    "eponine",
-    "azelma",
+_KOKORO_VOICES = [
+    "af_nova",
+    "af_bella",
+    "af_sky",
+    "am_adam",
+    "am_liam",
+    "bf_emma",
+    "bm_george",
+    "af_nicole",
+    "af_sarah",
 ]
 
-_model = None
 _tts_cache: dict[str, str | None] = {}
+_client: httpx.AsyncClient | None = None
 
 
-def _get_model():
-    global _model
-    if _model is None:
-        log.info("loading Pocket TTS (first run downloads checkpoint)...")
-        from pocket_tts import TTSModel
-
-        _model = TTSModel.load_model()
-        log.info("Pocket TTS ready — sample_rate=%d", _model.sample_rate)
-    return _model
+def _get_client() -> httpx.AsyncClient:
+    global _client
+    if _client is None:
+        _client = httpx.AsyncClient(timeout=60.0)
+    return _client
 
 
 def list_voices() -> list[str]:
-    return list(_BUILTIN_VOICES)
+    return list(_KOKORO_VOICES)
 
 
 def _make_cache_key(text: str, voice: str) -> str:
     return f"{voice}:{text}"
 
 
-def generate_audio(text: str, voice: str = "") -> str | None:
+async def _generate_audio_async(text: str, voice: str = "") -> str | None:
     if not text.strip():
         return None
 
-    voice = voice or "alba"
+    voice = voice or "af_nova"
     cache_key = _make_cache_key(text, voice)
 
     cached = _tts_cache.get(cache_key)
@@ -59,36 +63,41 @@ def generate_audio(text: str, voice: str = "") -> str | None:
             return cached
         _tts_cache.pop(cache_key, None)
 
-    try:
-        model = _get_model()
-    except Exception as e:
-        log.warning("error loading Pocket TTS: %s", e)
-        return None
+    client = _get_client()
+    url = f"{settings.kokoro_tts_url}/audio/speech"
 
     try:
-        if voice in _BUILTIN_VOICES or os.path.isfile(voice):
-            voice_state = model.get_state_for_audio_prompt(voice)
-        else:
-            log.warning("voice '%s' not found, using 'alba'", voice)
-            voice_state = model.get_state_for_audio_prompt("alba")
-
-        audio = model.generate_audio(voice_state, text)
-
-        import scipy.io.wavfile
-
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as f:
-            scipy.io.wavfile.write(f.name, model.sample_rate, audio.numpy())
-            audio_id = upload_audio(f.name)
-            os.unlink(f.name)
-
-            if audio_id:
-                _tts_cache[cache_key] = audio_id
-
-            return audio_id
-
+        resp = await client.post(
+            url,
+            json={
+                "model": "kokoro",
+                "input": text,
+                "voice": voice,
+                "response_format": "wav",
+            },
+        )
+        resp.raise_for_status()
     except Exception as e:
-        log.warning("Pocket TTS error: %s", e)
+        log.warning("Kokoro TTS request failed: %s", e)
         return None
+
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as f:
+        f.write(resp.content)
+        tmp_path = f.name
+
+    audio_id = upload_audio(tmp_path)
+    import os
+    os.unlink(tmp_path)
+
+    if audio_id:
+        _tts_cache[cache_key] = audio_id
+
+    return audio_id
+
+
+async def generate_audio(text: str, voice: str = "") -> str | None:
+    """Generate TTS audio via Kokoro HTTP API."""
+    return await _generate_audio_async(text, voice)
 
 
 def clear_cache():

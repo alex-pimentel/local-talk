@@ -1,7 +1,7 @@
 import sqlite3
 import uuid
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +57,7 @@ def init_db() -> None:
 def create_conversation(title: str = "New conversation") -> dict[str, Any]:
     conn = _get_conn()
     cid = str(uuid.uuid4())
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     conn.execute(
         "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
         (cid, title, now, now),
@@ -74,7 +74,7 @@ def ensure_conversation(cid: str, title: str = "New conversation") -> dict[str, 
     if existing:
         conn.close()
         return dict(existing)
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     conn.execute(
         "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
         (cid, title, now, now),
@@ -130,7 +130,7 @@ def save_message(
     files: Sequence[dict[str, Any]] | None = None,
 ) -> int:
     conn = _get_conn()
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     cur = conn.execute(
         """INSERT INTO messages
            (conversation_id, role, content, audio_url, audio_token, audio_pending, created_at)
@@ -142,7 +142,8 @@ def save_message(
         for f in files:
             conn.execute(
                 """INSERT INTO message_files
-                   (message_id, filename, content, content_type, mode, audio_url, audio_token, audio_pending)
+                   (message_id, filename, content, content_type, mode,
+                    audio_url, audio_token, audio_pending)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     mid,
@@ -217,7 +218,7 @@ def update_conversation_title(cid: str, title: str) -> None:
     conn = _get_conn()
     conn.execute(
         "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
-        (title, datetime.now(timezone.utc).isoformat(), cid),
+        (title, datetime.now(UTC).isoformat(), cid),
     )
     conn.commit()
     conn.close()

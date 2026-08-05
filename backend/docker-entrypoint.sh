@@ -14,4 +14,10 @@ echo "→ pulling model $OLLAMA_MODEL …"
 curl -s -X POST "$OLLAMA_HOST/api/pull" -d "{\"name\": \"$OLLAMA_MODEL\"}" > /dev/null
 echo "✓ model ready (or already existed)"
 
+# Wrap with OpenTelemetry auto-instrumentation unless explicitly disabled
+if [ -z "${OTEL_DISABLED}" ] || [ "${OTEL_DISABLED}" = "0" ] || [ "${OTEL_DISABLED}" = "false" ]; then
+  echo "→ enabling OpenTelemetry auto-instrumentation"
+  exec opentelemetry-instrument "$@"
+fi
+
 exec "$@"

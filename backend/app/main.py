@@ -2,12 +2,17 @@ import asyncio
 import json
 import logging
 import os
+import random
 import time
 import uuid
+from datetime import timedelta
 
-from fastapi import BackgroundTasks, FastAPI, Request, UploadFile
+import httpx
+from fastapi import BackgroundTasks, FastAPI, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from livekit import api as lk_api
+from prometheus_client import generate_latest
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
@@ -29,13 +34,27 @@ from .db import (
     init_db,
     list_conversations,
     save_message,
-    update_message_audio,
-    update_file_audio,
     update_conversation_title,
+    update_file_audio,
+    update_message_audio,
+)
+from .metrics import (  # noqa: F401 — registered at import time
+    HTTP_DURATION,
+    HTTP_REQUESTS,
+    LLM_TOKENS,
+    STT_LATENCY,
+    TTS_LATENCY,
 )
 from .minio_client import get_audio
 from .minio_client import upload_file as upload_to_minio
-from .models import BenchmarkRequest, BenchmarkResult, ChatRequest, SaveMessageRequest, UpdateAudioRequest, UpdateConversationRequest
+from .models import (
+    BenchmarkRequest,
+    BenchmarkResult,
+    ChatRequest,
+    SaveMessageRequest,
+    UpdateAudioRequest,
+    UpdateConversationRequest,
+)
 from .tts import generate_audio, list_voices
 from .utils import extract_file_text, flatten_content
 
@@ -60,9 +79,28 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def metrics_middleware(request: Request, call_next):
+    endpoint = request.url.path
+    HTTP_REQUESTS.labels(method=request.method, endpoint=endpoint).inc()
+    with HTTP_DURATION.labels(method=request.method, endpoint=endpoint).time():
+        response = await call_next(request)
+    return response
+
+
+@app.get("/metrics")
+async def metrics():
+    return Response(content=generate_latest(), media_type="text/plain")
+
+
 @app.on_event("startup")
 def startup():
     init_db()
+    try:
+        from .otel import setup_opentelemetry
+        setup_opentelemetry(app)
+    except Exception as exc:
+        log.warning("OpenTelemetry setup skipped: %s", exc)
 
 
 @app.get("/health")
@@ -73,6 +111,47 @@ def health(request: Request):  # noqa: ARG001
         "ollama": settings.ollama_host,
         "langfuse": settings.use_langfuse,
         "minio": settings.minio_endpoint,
+    }
+
+
+@app.post("/api/livekit/token")
+@limiter.limit("30/minute")
+async def api_livekit_token(request: Request):  # noqa: ARG001
+    """Mint a LiveKit access token for the voice chat client.
+
+    The token includes a room config that dispatches our voice assistant agent,
+    ensuring LiveKit routes the session to the livekit-agent worker.
+    """
+    participant_name = "user"
+    participant_identity = f"voice_user_{random.randint(0, 9999)}"
+    room_name = f"voice_room_{random.randint(0, 9999)}"
+
+    token = (
+        lk_api.AccessToken(settings.livekit_api_key, settings.livekit_api_secret)
+        .with_identity(participant_identity)
+        .with_name(participant_name)
+        .with_ttl(timedelta(minutes=15))
+        .with_grants(
+            lk_api.VideoGrants(
+                room=room_name,
+                room_join=True,
+                can_publish=True,
+                can_publish_data=True,
+                can_subscribe=True,
+            )
+        )
+        .with_room_config(
+            lk_api.RoomConfiguration(
+                agents=[lk_api.RoomAgentDispatch()]
+            )
+        )
+    )
+
+    return {
+        "serverUrl": settings.livekit_url,
+        "roomName": room_name,
+        "participantName": participant_name,
+        "participantToken": token.to_jwt(),
     }
 
 
@@ -153,7 +232,13 @@ def api_update_message_audio(cid: str, mid: int, body: UpdateAudioRequest, reque
 
 @app.put("/api/conversations/{cid}/messages/{mid}/files/{filename}/audio")
 @limiter.limit("30/minute")
-def api_update_file_audio(cid: str, mid: int, filename: str, body: UpdateAudioRequest, request: Request):  # noqa: ARG001
+def api_update_file_audio(
+    cid: str,  # noqa: ARG001
+    mid: int,
+    filename: str,
+    body: UpdateAudioRequest,
+    request: Request,  # noqa: ARG001
+):
     update_file_audio(mid, filename, body.audio_url)
     return {"ok": True}
 
@@ -285,14 +370,68 @@ def api_audio(audio_id: str):
 
 @app.post("/api/tts")
 @limiter.limit("10/minute")
-def api_tts(request: Request, text: str = "", voice: str = ""):  # noqa: ARG001
-    audio_id = generate_audio(text, voice)
+async def api_tts(request: Request, text: str = "", voice: str = ""):  # noqa: ARG001
+    audio_id = await generate_audio(text, voice)
     if not audio_id:
         return JSONResponse(status_code=500, content={"error": "tts failed"})
     path = get_audio(audio_id)
     if not path:
         return JSONResponse(status_code=500, content={"error": "audio not found"})
     return FileResponse(path, media_type="audio/wav")
+
+
+@app.post("/api/stt")
+@limiter.limit("10/minute")
+async def api_stt(request: Request, file: UploadFile | None = None):  # noqa: ARG001
+    """Transcribe audio via whisper server.
+
+    Converts webm/opus to wav via ffmpeg before forwarding,
+    since faster-whisper requires a format supported by soundfile.
+    """
+    if not file or not file.filename:
+        return JSONResponse(status_code=400, content={"error": "no audio file provided"})
+
+    audio_bytes = await file.read()
+    if not audio_bytes:
+        return JSONResponse(status_code=400, content={"error": "empty audio file"})
+
+    ct = file.content_type or ""
+    filename = file.filename
+
+    # Convert webm/opus to wav so the whisper server can parse it
+    if "webm" in ct or "opus" in ct or filename.endswith((".webm", ".opus")):
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-i", "pipe:0", "-f", "wav", "-ac", "1", "-ar", "16000", "pipe:1",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await proc.communicate(audio_bytes)
+        if proc.returncode != 0:
+            log.warning("ffmpeg conversion failed: %s", err.decode(errors="replace")[:200])
+            return JSONResponse(status_code=500, content={"error": "audio conversion failed"})
+        audio_bytes = out
+        filename = "converted.wav"
+        ct = "audio/wav"
+
+    try:
+        async with httpx.AsyncClient(timeout=120) as client:
+            resp = await client.post(
+                f"{settings.whisper_stt_url}/audio/transcriptions",
+                files={"file": (filename, audio_bytes, ct)},
+                data={"response_format": "json"},
+            )
+            resp.raise_for_status()
+            result = resp.json()
+            text = result.get("text", "").strip()
+            if not text:
+                return JSONResponse(
+                    status_code=500, content={"error": "transcription returned empty"}
+                )
+            return {"text": text}
+    except Exception as e:
+        log.warning("STT failed: %s", e)
+        return JSONResponse(status_code=500, content={"error": f"transcription failed: {e}"})
 
 
 @app.post("/api/upload")

@@ -30,6 +30,12 @@ test:
 test-local:
 	cd backend && python3 -m pytest ../tests/ -v
 
+test-e2e:
+	cd frontend && npx playwright test --config=../tests/e2e/playwright.config.ts
+
+test-e2e-ui:
+	cd frontend && npx playwright test --config=../tests/e2e/playwright.config.ts --ui
+
 # ---- Docker ----
 setup:
 	cp -n .env.example .env || true
@@ -47,6 +53,9 @@ up:
 
 up-full:
 	docker compose --profile full up -d --wait
+
+up-monitor:
+	docker compose --profile monitor up -d --wait
 
 down:
 	docker compose down

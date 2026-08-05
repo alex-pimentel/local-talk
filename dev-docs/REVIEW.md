@@ -62,9 +62,15 @@ Local Talk is a solid, well-structured project that demonstrates proficiency acr
 - **Accessibility** — `aria-label`, `role`, keyboard support added
 - **Skeleton loading** while models/voices fetch
 - **Vitest** configured with unit tests for `extractText`
+- **Conversation rename** — double-click inline editing in sidebar with rename API integration
+- **Autoplay toggle** — checkbox in settings bar controls whether audio plays automatically when TTS ready
+- **Loading spinner** — animated border on send button while streaming
+- **File mode toggle enlarged** — text-labeled buttons ("📄 Context" / "🔊 Read aloud") with border styling
+- **Read_aloud-only message building** — frontend builds messages from scratch when no LLM history
 
 ### Planned
 - **i18n with react-i18next** for multi-language UI
+- **Speech-to-text input** — record voice via MediaRecorder, transcribe with Ollama whisper
 
 ---
 
@@ -86,7 +92,9 @@ Local Talk is a solid, well-structured project that demonstrates proficiency acr
 - **Improved logging** with structured format (timestamp + logger name)
 - **Non-blocking chat** — sync `chat_stream` generator runs in thread executor with `asyncio.Queue` bridge, preventing event loop freeze during SSE streaming
 - **Default model** changed to `qwen2.5:0.5b` (faster, no thinking mode) — avoids runaway generation and long thinking delays
-- **Ollama generation options** — `num_predict: 256` and `stop` tokens to limit output length; `thinking` field handling added
+- **Ollama generation options** — `num_predict: 512` and `stop` tokens to limit output length; `thinking` field handling added
+- **Read_aloud-only SSE path** — handles case with no LLM call (user text + file read_aloud); builds messages from scratch without LLM history
+- **PUT /api/conversations/{cid} fix** — now accepts `UpdateConversationRequest` Pydantic model instead of synchronous `request.json()`
 
 ---
 
@@ -169,6 +177,11 @@ Local Talk is a solid, well-structured project that demonstrates proficiency acr
 | CI/CD | ✅ | GitHub Actions workflow |
 | Restic backup | ✅ | Daily automated backup with retention policy |
 | Docker profiles | ✅ | `--profile full` for optional services |
+| Conversation persistence | ✅ | SQLite CRUD via `/api/conversations` with message/file/audio refs |
+| Conversation rename | ✅ | Double-click sidebar entry for inline rename |
+| Autoplay control | ✅ | Toggle in settings bar; controllable per-message autoPlay prop |
+| Loading spinner | ✅ | Animated spin on send button during streaming |
+| Speech-to-text input | ✅ | MediaRecorder + Ollama whisper via `/api/stt` |
 
 ---
 
@@ -176,8 +189,6 @@ Local Talk is a solid, well-structured project that demonstrates proficiency acr
 
 | Priority | What | Why |
 |---|---|---|
-| 🟡 Medium | Speech-to-text input | Complete voice interaction loop |
-| 🟡 Medium | Multi-session chat history | Persistent conversations |
 | 🟡 Medium | i18n (react-i18next) | Multi-language UI |
 | 🟢 Low | Redis for distributed cache | Only if multi-instance needed |
 | 🟢 Low | WebSocket upgrade | If SSE limits are hit |

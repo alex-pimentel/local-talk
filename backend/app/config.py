@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     # TTS
     tts_voice: str = ""
 
+    # STT
+    stt_model: str = "whisper-large-v3"
+
     # Langfuse (optional)
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
@@ -29,6 +32,17 @@ class Settings(BaseSettings):
     minio_access_key: str = "admin"
     minio_secret_key: str = "password123"
     minio_bucket: str = "localtalk-audio"
+
+    # LiveKit (real-time voice chat)
+    livekit_url: str = "ws://livekit-server:7880"
+    livekit_api_key: str = "devkey"
+    livekit_api_secret: str = "secret"
+
+    # Kokoro TTS (replaces Pocket TTS)
+    kokoro_tts_url: str = "http://livekit-agent:8880/v1"
+
+    # Vox-Box Whisper STT (replaces Ollama whisper)
+    whisper_stt_url: str = "http://livekit-agent:8002/v1"
 
     model_config = {"env_prefix": "", "case_sensitive": False}
 

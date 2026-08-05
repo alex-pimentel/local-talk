@@ -1,3 +1,4 @@
+import json
 import logging
 import time
 
@@ -6,10 +7,21 @@ import ollama
 from .config import settings
 from .db import update_message_content
 from .langfuse_client import trace_chat
+from .metrics import LLM_TOKENS, TTS_LATENCY
 from .tts import generate_audio
 from .utils import flatten_content, format_content
 
 log = logging.getLogger("localtalk")
+
+# reasoning log file — structured JSON lines for downstream analytics
+_reasoning_log = logging.getLogger("localtalk.reasoning")
+_reasoning_log.setLevel(logging.INFO)
+try:
+    _rlh = logging.FileHandler("/data/reasoning.jsonl")
+    _rlh.setFormatter(logging.Formatter("%(message)s"))
+    _reasoning_log.addHandler(_rlh)
+except OSError:
+    pass  # /data may not exist outside Docker
 
 _client = ollama.Client(host=settings.ollama_host, timeout=settings.ollama_timeout)
 
@@ -76,11 +88,14 @@ def chat_stream(
         return
 
     full = ""
+    thinking_log: list[str] = []
     t0 = time.perf_counter()
     try:
         for chunk in stream:
             if chunk.message.thinking:
-                log.debug("thinking: %s", chunk.message.thinking[-80:])
+                thinking_log.append(chunk.message.thinking)
+                if len(thinking_log) <= 3:
+                    log.info("reasoning: %s", chunk.message.thinking[-120:])
             content = chunk.message.content or ""
             if content:
                 full += content
@@ -91,6 +106,18 @@ def chat_stream(
 
     dt = int((time.perf_counter() - t0) * 1000)
     tokens = len(full.split())
+    LLM_TOKENS.labels(model=model).inc(tokens)
+
+    if thinking_log:
+        _reasoning_log.info(
+            json.dumps({
+                "model": model,
+                "duration_ms": dt,
+                "output_tokens": tokens,
+                "thinking_blocks": len(thinking_log),
+                "thinking_preview": thinking_log[0][:200] if thinking_log else "",
+            })
+        )
 
     # Persist assistant message content to DB
     if conversation_id and assistant_msg_id:
@@ -104,30 +131,35 @@ def chat_stream(
         _pending_audio[audio_token] = None
         _pending_audio[audio_token + "_text"] = full
         _pending_audio[audio_token + "_voice"] = voice
-        yield ("", history, {"token": audio_token, "pending": True, "assistant_msg_id": assistant_msg_id})
+        yield (
+            "",
+            history,
+            {"token": audio_token, "pending": True, "assistant_msg_id": assistant_msg_id},
+        )
     else:
         yield ("", history, None)
 
     trace_chat(message, full, model, dt, tokens, None)
 
 
-def generate_audio_background(audio_token: str):
+async def generate_audio_background(audio_token: str):
     """Background task: generate TTS and store result."""
     text = _pending_audio.pop(audio_token + "_text", None)
-    voice = _pending_audio.pop(audio_token + "_voice", "alba")
+    voice = _pending_audio.pop(audio_token + "_voice", "af_nova")
     if not text or not text.strip() or not voice:
         _pending_audio[audio_token] = None
         return
 
     t1 = time.perf_counter()
-    audio_id = generate_audio(text, voice)
-    tts_dt = int((time.perf_counter() - t1) * 1000)
-    log.info("background TTS done in %dms for token=%s", tts_dt, audio_token)
+    audio_id = await generate_audio(text, voice)
+    tts_dt = time.perf_counter() - t1
+    TTS_LATENCY.observe(tts_dt)
+    log.info("background TTS done in %dms for token=%s", int(tts_dt * 1000), audio_token)
 
     _pending_audio[audio_token] = audio_id
 
 
-def queue_tts(audio_token: str, text: str, voice: str = "alba"):
+def queue_tts(audio_token: str, text: str, voice: str = "af_nova"):
     """Register text for async TTS generation. Called before background task."""
     _pending_audio[audio_token] = None
     _pending_audio[audio_token + "_text"] = text
